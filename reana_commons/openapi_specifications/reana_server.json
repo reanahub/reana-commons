@@ -52,7 +52,7 @@
   "info": {
     "description": "Submit workflows to be run on REANA Cloud",
     "title": "REANA Server",
-    "version": "0.95.0a7"
+    "version": "0.95.0a9"
   },
   "paths": {
     "/api/.well-known/openid-configuration": {
@@ -355,6 +355,22 @@
                 "total": {
                   "type": "integer",
                   "x-nullable": true
+                }
+              },
+              "type": "object"
+            }
+          },
+          "400": {
+            "description": "Request failed. The request parameters are invalid.",
+            "examples": {
+              "application/json": {
+                "message": "Field 'page': Must be greater than or equal to 1."
+              }
+            },
+            "schema": {
+              "properties": {
+                "message": {
+                  "type": "string"
                 }
               },
               "type": "object"
@@ -1683,7 +1699,7 @@
                   "workflow-specification-bundles-v1"
                 ],
                 "message": "OK",
-                "reana_server_version": "0.95.0a7",
+                "reana_server_version": "0.95.0a9",
                 "status": 200
               }
             },
