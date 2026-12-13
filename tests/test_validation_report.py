@@ -217,6 +217,22 @@ def test_disallowed_image_reports_image_error():
     assert "image_not_allowed" in codes
 
 
+def test_disallowed_dask_image_reports_image_error():
+    """A Dask image outside the allowlist is reported like a step image."""
+    reana_yaml = _serial_spec()
+    reana_yaml["workflow"]["resources"] = {
+        "dask": {"image": "evil.io/dask:latest", "number_of_workers": 1}
+    }
+    policy = {
+        "vetted_images_enabled": True,
+        "vetted_images_allowlist": [ALLOWED_IMAGE],
+    }
+    report = validate_serialized_spec(reana_yaml, policy)
+    assert report["valid"] is False
+    errors = [e for e in report["errors"] if e["code"] == "image_not_allowed"]
+    assert len(errors) == 1 and "evil.io/dask:latest" in errors[0]["message"]
+
+
 def test_allowed_image_passes_vetting():
     """An image present in the allowlist validates."""
     reana_yaml = _serial_spec()
@@ -503,6 +519,27 @@ def test_validate_images_disabled_is_noop():
         }
     }
     validate_images(reana_yaml, enabled=False, allowlist=[])
+
+
+@pytest.mark.parametrize(
+    "dask_image,allowed",
+    [("vetted/dask:1.0", True), ("unvetted/dask:latest", False)],
+)
+def test_validate_images_checks_dask_image(dask_image, allowed):
+    """Check the Dask image against the allowlist, like the step images."""
+    reana_yaml = {
+        "workflow": {
+            "type": "serial",
+            "specification": {"steps": [{"environment": "vetted/step:1.0"}]},
+            "resources": {"dask": {"image": dask_image, "number_of_workers": 2}},
+        }
+    }
+    allowlist = ["vetted/step:1.0", "vetted/dask:1.0"]
+    if allowed:
+        validate_images(reana_yaml, enabled=True, allowlist=allowlist)
+    else:
+        with pytest.raises(REANAValidationError, match="unvetted/dask:latest"):
+            validate_images(reana_yaml, enabled=True, allowlist=allowlist)
 
 
 def test_validate_dask_limits_blocks_when_disabled():

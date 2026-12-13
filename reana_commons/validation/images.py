@@ -211,6 +211,9 @@ def _yadage_env_to_image(env: Dict) -> str:
 def validate_images(reana_yaml: Dict, enabled: bool, allowlist: Iterable[str]) -> None:
     """Validate workflow container images against the vetted images allowlist.
 
+    Checks the images of the workflow steps and, if the workflow requests Dask
+    resources, the image of the Dask scheduler and workers.
+
     :param reana_yaml: REANA specification.
     :param enabled: Whether container image vetting is enabled in the cluster.
     :param allowlist: Iterable of allowed image strings.
@@ -220,6 +223,11 @@ def validate_images(reana_yaml: Dict, enabled: bool, allowlist: Iterable[str]) -
         return
 
     allowed_images = set(allowlist)
-    for image in extract_images(reana_yaml):
+    images = extract_images(reana_yaml)
+    # The Dask scheduler and workers run the image given in the Dask resources.
+    dask_resources = (reana_yaml["workflow"].get("resources") or {}).get("dask")
+    if isinstance(dask_resources, dict) and "image" in dask_resources:
+        images.append(dask_resources["image"])
+    for image in images:
         if image and image not in allowed_images:
             raise REANAValidationError(f"Image not allowed: {image}")
