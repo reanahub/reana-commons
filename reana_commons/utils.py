@@ -8,10 +8,10 @@
 """REANA-Commons utils."""
 
 import datetime
+import errno
 import json
 import logging
 import os
-import platform
 import shutil
 import stat
 import subprocess
@@ -32,7 +32,7 @@ from reana_commons.config import (
     REANA_COMPONENT_TYPES,
     REANA_JOB_CONTROLLER_CONNECTION_CHECK_SLEEP,
 )
-from reana_commons.errors import REANAMissingWorkspaceError
+from reana_commons.errors import REANAMissingWorkspaceError, REANAWorkspaceError
 
 
 def click_table_printer(headers, _filter, data, colours=None):
@@ -315,30 +315,218 @@ def get_files_recursive_wildcard(directory_path, path):
     return paths, posix_dir_prefix
 
 
+def _get_disk_usage_start_paths(directory, name_filter):
+    """Return the workspace paths whose disk usage is reported for a name filter.
+
+    As before, a directory stands for the entries inside of it, a pattern ending
+    with ``**`` selects directories, including the one it starts from, and the
+    matches of each pattern come longest first, in the order of the patterns.
+    Paths are matched without following symbolic links.
+    """
+    start_paths = {}
+    for pattern in name_filter:
+        secure_path = remove_upper_level_references(pattern)
+        if secure_path == "**" or secure_path.endswith("/**"):
+            prefix = secure_path[: -len("**")].rstrip("/")
+            # The directories matching the pattern and its prefix.
+            matches = [
+                path
+                for path in list(workspace.glob(directory, secure_path))
+                + (list(workspace.glob(directory, prefix)) if prefix else [])
+                if workspace.is_directory(directory, path)
+            ]
+            if not prefix:
+                matches.append(prefix)
+        else:
+            if not secure_path or workspace.is_directory(directory, secure_path):
+                secure_path = "{}/*".format(secure_path.rstrip("/")).lstrip("/")
+            matches = list(workspace.glob(directory, secure_path))
+        matches.sort(key=len, reverse=True)
+        for path in matches:
+            start_paths.setdefault(path, None)
+    return list(start_paths)
+
+
+_DIRECTORY_FLAGS = workspace.READ_SAFE_FLAGS | os.O_DIRECTORY
+"""Flags opening a workspace directory without following symbolic links."""
+
+_CHANGED_ENTRY_ERRORS = (FileNotFoundError, NotADirectoryError, REANAWorkspaceError)
+"""Errors of workspace entries that disappeared or were replaced by links."""
+
+
+def _scandir_or_close(directory_fd):
+    """List an open directory, closing its descriptor if listing fails."""
+    try:
+        return os.scandir(directory_fd)
+    except BaseException:
+        os.close(directory_fd)
+        raise
+
+
+def _open_subdirectory(name, directory_fd):
+    """Open a subdirectory, or return None if it was removed or replaced."""
+    try:
+        return os.open(name, _DIRECTORY_FLAGS, dir_fd=directory_fd)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return None
+        raise
+
+
+class _DiskUsageEntries:
+    """Entries already counted, so that every entry counts once."""
+
+    def __init__(self, record_all):
+        """Record all entries, or only hard-linked files when ``record_all`` is off.
+
+        A single walk without following links reaches every entry once, except
+        hard-linked files; several start paths can reach the same entries.
+        """
+        self.record_all = record_all
+        self.seen = set()
+
+    def is_new(self, entry_stat):
+        """Return whether an entry was not counted yet, and record it."""
+        if not self.record_all and (
+            stat.S_ISDIR(entry_stat.st_mode) or entry_stat.st_nlink < 2
+        ):
+            return True
+        entry_key = (entry_stat.st_dev, entry_stat.st_ino)
+        if entry_key in self.seen:
+            return False
+        self.seen.add(entry_key)
+        return True
+
+
+def _iter_directory_disk_usage(root_fd, relative_path, root_size, summarize, seen):
+    """Yield the disk usage of an open directory and of its content.
+
+    Directories are walked depth first through descriptors, and reported after
+    their content.
+    """
+    # Each frame holds a directory descriptor, its remaining entries, its
+    # path, and its size so far.
+    stack = [[root_fd, _scandir_or_close(root_fd), relative_path, root_size]]
+    try:
+        while stack:
+            frame = stack[-1]
+            directory_fd, entries, path, size = frame
+            entry = next(entries, None)
+            if entry is None:
+                stack.pop()
+                entries.close()
+                os.close(directory_fd)
+                if not summarize or not stack:
+                    yield path, size
+                if stack:
+                    stack[-1][3] += size
+                continue
+            try:
+                entry_stat = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not seen.is_new(entry_stat):
+                continue
+            entry_path = os.path.join(path, entry.name)
+            entry_size = entry_stat.st_blocks * 512
+            if not stat.S_ISDIR(entry_stat.st_mode):
+                frame[3] += entry_size
+                if not summarize:
+                    yield entry_path, entry_size
+                continue
+            child_fd = _open_subdirectory(entry.name, directory_fd)
+            if child_fd is not None:
+                stack.append(
+                    [child_fd, _scandir_or_close(child_fd), entry_path, entry_size]
+                )
+    finally:
+        for directory_fd, entries, _, _ in stack:
+            entries.close()
+            os.close(directory_fd)
+
+
+def _iter_disk_usage(directory, relative_path, summarize, seen):
+    """Yield the disk usage of a workspace entry and of its content, like ``du``.
+
+    Entries are opened relative to their parent directory without following
+    symbolic links, which count as links. Sizes are allocated bytes. Entries
+    that disappear or are replaced by links meanwhile are skipped; a missing
+    workspace raises ``REANAMissingWorkspaceError``.
+
+    :return: Pairs of workspace-relative path and size in bytes, directories
+        after their content; only the entry itself when ``summarize`` is set.
+    """
+    if not relative_path:
+        try:
+            root_fd = os.open(directory, _DIRECTORY_FLAGS)
+        except FileNotFoundError:
+            raise REANAMissingWorkspaceError("Directory does not exist.")
+        try:
+            entry_stat = os.fstat(root_fd)
+        except BaseException:
+            os.close(root_fd)
+            raise
+        seen.is_new(entry_stat)
+        yield from _iter_directory_disk_usage(
+            root_fd, relative_path, entry_stat.st_blocks * 512, summarize, seen
+        )
+        return
+    try:
+        entry_stat = workspace.lstat(directory, relative_path)
+    except _CHANGED_ENTRY_ERRORS:
+        return
+    if not seen.is_new(entry_stat):
+        return
+    if not stat.S_ISDIR(entry_stat.st_mode):
+        yield relative_path, entry_stat.st_blocks * 512
+        return
+    try:
+        root_fd = workspace.open_fd(directory, relative_path, _DIRECTORY_FLAGS)
+    except _CHANGED_ENTRY_ERRORS:
+        return
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            return
+        raise
+    yield from _iter_directory_disk_usage(
+        root_fd, relative_path, entry_stat.st_blocks * 512, summarize, seen
+    )
+
+
+def _iter_workspace_disk_usage(directory, summarize, name_filter):
+    """Yield the disk usage of a workspace, or of the paths matching a name filter."""
+    start_paths = (
+        _get_disk_usage_start_paths(directory, name_filter) if name_filter else [""]
+    )
+    seen = _DiskUsageEntries(record_all=len(start_paths) > 1)
+    for start_path in start_paths:
+        yield from _iter_disk_usage(directory, start_path, summarize, seen)
+
+
 def get_disk_usage_info_paths(absolute_path, command, name_filter):
-    """Retrieve the path for disk usage information.
+    """Retrieve the paths and sizes for disk usage information.
+
+    Deprecated: use :func:`get_disk_usage`. Disk usage is no longer computed by
+    running ``command``, which is only checked for the ``-s`` option of ``du``.
 
     :param absolute_path: System path to reana filesystem.
-    :param command: Command to get the disk usage from reana filesystem.
+    :param command: Command that used to get the disk usage.
     :param name_filter: Name filter parameters if any.
 
-    :return: List of disk usage info containing the file path and size.
+    :return: List alternating sizes and absolute paths, as ``du`` printed them.
     """
-    if name_filter:
-        path_list = []
-        for _path in name_filter:
-            paths, _ = get_files_recursive_wildcard(absolute_path, _path)
-            if paths:
-                path_list += paths
-        if path_list:
-            for path in path_list:
-                command.append(path)
-            disk_usage_info = subprocess.check_output(command).decode().split()
-        else:
-            disk_usage_info = []
-    else:
-        command.append(absolute_path)
-        disk_usage_info = subprocess.check_output(command).decode().split()
+    disk_usage_info = []
+    for relative_path, size in _iter_workspace_disk_usage(
+        absolute_path, "-s" in command, name_filter
+    ):
+        path = (
+            os.path.join(absolute_path, relative_path)
+            if relative_path
+            else absolute_path
+        )
+        disk_usage_info += [str(size), path]
     return disk_usage_info
 
 
@@ -346,6 +534,9 @@ def get_disk_usage(
     directory, summarize=False, search=None, to_human_readable_units=None
 ):
     """Retrieve directory disk usage information.
+
+    The sizes are the allocated bytes that ``du --block-size=1`` reports. The
+    workspace is walked without following symbolic links.
 
     :param directory: Disk usage directory.
     :param summarize: Displays a total size of a directory.
@@ -355,15 +546,10 @@ def get_disk_usage(
 
     :return: List of dicts with file name and size.
     """
-    if not os.path.exists(directory):
+    try:
+        os.stat(directory)
+    except (FileNotFoundError, NotADirectoryError):
         raise REANAMissingWorkspaceError("Directory does not exist.")
-    command = ["du"]
-    if summarize:
-        command.append("-s")
-    else:
-        command.append("-a")
-    if "Darwin" not in platform.system():
-        command.append("--block-size=1")
 
     name_filter = None
     size_filter = None
@@ -372,27 +558,23 @@ def get_disk_usage(
         name_filter = search.get("name")
         size_filter = search.get("size")
 
-    disk_usage_info = get_disk_usage_info_paths(directory, command, name_filter)
-    if disk_usage_info:
-        filesize_pairs = list(zip(disk_usage_info[::2], disk_usage_info[1::2]))
-        filesizes = []
-        for filesize_pair in filesize_pairs:
-            size, name = filesize_pair
-            size = int(size)
-            # trim workspace path in every file name, and transform bytes if necessary
-            file_data = {
-                "name": name[len(directory) :],
-                "size": {"raw": size},
-            }
-            if to_human_readable_units:
-                file_data["size"]["human_readable"] = to_human_readable_units(size)
-            if size_filter:
-                if str(size) in size_filter:
-                    filesizes.append(file_data)
-            else:
+    filesizes = []
+    for relative_path, size in _iter_workspace_disk_usage(
+        directory, summarize, name_filter
+    ):
+        # Names are relative to the workspace, starting with a slash.
+        file_data = {
+            "name": "/" + relative_path if relative_path else "",
+            "size": {"raw": size},
+        }
+        if to_human_readable_units:
+            file_data["size"]["human_readable"] = to_human_readable_units(size)
+        if size_filter:
+            if str(size) in size_filter:
                 filesizes.append(file_data)
-        return filesizes
-    return disk_usage_info
+        else:
+            filesizes.append(file_data)
+    return filesizes
 
 
 def format_cmd(cmd):

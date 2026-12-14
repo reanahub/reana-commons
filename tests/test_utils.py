@@ -9,14 +9,19 @@
 """REANA-Commons utilities testing."""
 
 import os
+import json
 import shutil
+import subprocess
 import sys
 import time
 from hashlib import md5
 
 import pytest
 
+from reana_commons.errors import REANAMissingWorkspaceError
 from reana_commons.utils import (
+    get_disk_usage,
+    get_disk_usage_info_paths,
     calculate_file_access_time,
     calculate_hash_of_dir,
     calculate_job_input_hash,
@@ -219,3 +224,249 @@ def test_copy_openapi_specs_copies_when_both_paths_exist(tmp_path, monkeypatch, 
     assert "WARNING" not in capsys.readouterr().out
     assert (commons_specs_dir / "reana_server.json").read_text() == '{"spec": true}'
     assert (docs_dir / "openapi.json").read_text() == '{"spec": true}'
+
+
+@pytest.fixture
+def disk_usage_workspace(tmp_path):
+    """A workspace with files, links, a hard link and a FIFO, next to other files."""
+    other_user = tmp_path / "users" / "other-user"
+    other_user.mkdir(parents=True)
+    (other_user / "other-file.txt").write_text("o" * 5000)
+    workspace = tmp_path / "workspace"
+    (workspace / "sub" / "deep").mkdir(parents=True)
+    (workspace / "a.txt").write_text("a" * 10)
+    (workspace / "sub" / "b.txt").write_text("b" * 5000)
+    (workspace / "sub" / "deep" / "c.dat").write_bytes(b"c" * 10000)
+    os.link(str(workspace / "a.txt"), str(workspace / "sub" / "hard-link.txt"))
+    (workspace / "outside-dir").symlink_to(tmp_path / "users")
+    (workspace / "outside-file").symlink_to(other_user / "other-file.txt")
+    os.mkfifo(str(workspace / "fifo"))
+    return str(workspace)
+
+
+def _du(*paths, summarize=False):
+    """Return the GNU ``du`` sizes of the given paths, by path."""
+    output = subprocess.check_output(
+        ["du", "-s" if summarize else "-a", "--block-size=1", *paths]
+    ).decode()
+    return {
+        path: int(size)
+        for size, path in (line.split("\t", 1) for line in output.splitlines())
+    }
+
+
+def _sizes(disk_usage, workspace):
+    """Return the sizes reported by ``get_disk_usage()``, by absolute path."""
+    return {workspace + entry["name"]: entry["size"]["raw"] for entry in disk_usage}
+
+
+du_required = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="GNU du is needed"
+)
+
+
+@du_required
+@pytest.mark.parametrize("summarize", [False, True])
+def test_get_disk_usage_matches_du(disk_usage_workspace, summarize):
+    """Report the same allocated sizes as ``du``, which does not follow links."""
+    disk_usage = get_disk_usage(disk_usage_workspace, summarize=summarize)
+    assert _sizes(disk_usage, disk_usage_workspace) == _du(
+        disk_usage_workspace, summarize=summarize
+    )
+
+
+@du_required
+def test_get_disk_usage_of_a_directory_matches_du(disk_usage_workspace):
+    """Report the entries inside a directory given as a name filter, as ``du``."""
+    disk_usage = get_disk_usage(
+        disk_usage_workspace, search=json.dumps({"name": ["sub"]})
+    )
+    paths = sorted(
+        (
+            os.path.join(disk_usage_workspace, "sub", name)
+            for name in os.listdir(os.path.join(disk_usage_workspace, "sub"))
+        ),
+        key=len,
+        reverse=True,
+    )
+    assert _sizes(disk_usage, disk_usage_workspace) == _du(*paths)
+
+
+@pytest.mark.parametrize(
+    "name_filter",
+    [["outside-dir"], ["outside-dir/other-user"], ["outside-dir/*"], ["**"], [""]],
+)
+def test_get_disk_usage_does_not_follow_links(disk_usage_workspace, name_filter):
+    """Never report entries outside the workspace through links."""
+    disk_usage = get_disk_usage(
+        disk_usage_workspace, search=json.dumps({"name": name_filter})
+    )
+    names = [entry["name"] for entry in disk_usage]
+    assert not any("other" in name for name in names)
+    assert not any(name.startswith("/outside-dir/") for name in names)
+
+
+def test_get_disk_usage_reports_links_and_special_files(disk_usage_workspace):
+    """Report links and FIFOs as entries, without opening or following them."""
+    disk_usage = get_disk_usage(
+        disk_usage_workspace,
+        search=json.dumps({"name": ["outside-dir", "outside-file", "fifo"]}),
+        to_human_readable_units=lambda size: f"{size} B",
+    )
+    assert sorted(entry["name"] for entry in disk_usage) == [
+        "/fifo",
+        "/outside-dir",
+        "/outside-file",
+    ]
+    for entry in disk_usage:
+        assert entry["size"]["human_readable"] == f"{entry['size']['raw']} B"
+
+
+def test_get_disk_usage_counts_hard_links_once(disk_usage_workspace):
+    """Count a hard-linked file once."""
+    names = [entry["name"] for entry in get_disk_usage(disk_usage_workspace)]
+    assert ("/a.txt" in names) != ("/sub/hard-link.txt" in names)
+
+
+def test_get_disk_usage_filters_sizes(disk_usage_workspace):
+    """Keep only the entries with the requested sizes."""
+    sizes = {
+        entry["name"]: entry["size"]["raw"]
+        for entry in get_disk_usage(disk_usage_workspace)
+    }
+    disk_usage = get_disk_usage(
+        disk_usage_workspace,
+        search=json.dumps({"size": [str(sizes["/sub/deep/c.dat"])]}),
+    )
+    assert "/sub/deep/c.dat" in [entry["name"] for entry in disk_usage]
+    assert all(entry["size"]["raw"] == sizes["/sub/deep/c.dat"] for entry in disk_usage)
+
+
+def test_get_disk_usage_requires_the_workspace(tmp_path):
+    """Report a missing workspace."""
+    with pytest.raises(REANAMissingWorkspaceError):
+        get_disk_usage(str(tmp_path / "missing"))
+
+
+@du_required
+@pytest.mark.parametrize(
+    "name_filter", [["*", "sub/b.txt"], ["sub/b.txt", "*"], ["sub", "*"]]
+)
+@pytest.mark.parametrize("summarize", [False, True])
+def test_get_disk_usage_of_overlapping_filters_matches_du(
+    disk_usage_workspace, name_filter, summarize
+):
+    """Count overlapping matches once, in the order of the patterns, as ``du``."""
+    workspace = disk_usage_workspace
+
+    def matches(pattern):
+        if pattern == "*":
+            names = os.listdir(workspace)
+        else:
+            directory = os.path.join(workspace, pattern)
+            if os.path.isdir(directory) and not os.path.islink(directory):
+                names = [os.path.join(pattern, name) for name in os.listdir(directory)]
+            else:
+                names = [pattern]
+        return sorted((os.path.join(workspace, name) for name in names), key=len)[::-1]
+
+    paths = []
+    for pattern in name_filter:
+        paths += [path for path in matches(pattern) if path not in paths]
+    disk_usage = get_disk_usage(
+        workspace, summarize=summarize, search=json.dumps({"name": name_filter})
+    )
+    assert _sizes(disk_usage, workspace) == _du(*paths, summarize=summarize)
+
+
+@du_required
+def test_get_disk_usage_of_double_star_selects_directories(disk_usage_workspace):
+    """Select directories, including the starting one, for a trailing ``**``."""
+    workspace = disk_usage_workspace
+    sub_usage = get_disk_usage(
+        workspace, summarize=True, search=json.dumps({"name": ["sub/**"]})
+    )
+    assert _sizes(sub_usage, workspace) == _du(
+        os.path.join(workspace, "sub", "deep"),
+        os.path.join(workspace, "sub"),
+        summarize=True,
+    )
+    for pattern in ("*/**", "s*/**"):
+        wildcard_usage = get_disk_usage(
+            workspace, summarize=True, search=json.dumps({"name": [pattern]})
+        )
+        assert _sizes(wildcard_usage, workspace) == _sizes(sub_usage, workspace)
+    all_usage = get_disk_usage(
+        workspace, summarize=True, search=json.dumps({"name": ["**"]})
+    )
+    assert "" in [entry["name"] for entry in all_usage]
+    assert not any(entry["name"].endswith(".txt") for entry in all_usage)
+
+
+def test_get_disk_usage_reports_a_missing_workspace(tmp_path, monkeypatch):
+    """Report a workspace removed meanwhile, and propagate other errors."""
+    missing = str(tmp_path / "missing")
+    with pytest.raises(REANAMissingWorkspaceError):
+        get_disk_usage(missing, summarize=True)
+
+    original_stat = os.stat
+
+    def stat_before_removal(path, *args, **kwargs):
+        if path == missing:
+            return original_stat(str(tmp_path))
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_before_removal)
+    with pytest.raises(REANAMissingWorkspaceError):
+        get_disk_usage(missing, summarize=True)
+    monkeypatch.setattr(os, "stat", original_stat)
+
+    def unreadable_stat(path, *args, **kwargs):
+        if path == str(tmp_path):
+            raise PermissionError(13, "Permission denied")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", unreadable_stat)
+    with pytest.raises(PermissionError):
+        get_disk_usage(str(tmp_path), summarize=True)
+    monkeypatch.setattr(os, "stat", original_stat)
+
+    original_open = os.open
+
+    def unreadable_workspace(path, flags, *args, **kwargs):
+        if path == str(tmp_path) and kwargs.get("dir_fd") is None:
+            raise PermissionError(13, "Permission denied")
+        return original_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", unreadable_workspace)
+    with pytest.raises(PermissionError):
+        get_disk_usage(str(tmp_path), summarize=True)
+
+
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="Linux /proc needed")
+def test_get_disk_usage_closes_directories_on_errors(disk_usage_workspace, monkeypatch):
+    """Close every directory descriptor when listing a directory fails."""
+    original_scandir = os.scandir
+    calls = []
+
+    def failing_scandir(directory_fd):
+        calls.append(directory_fd)
+        if len(calls) == 2:
+            raise OSError(24, "Too many open files")
+        return original_scandir(directory_fd)
+
+    descriptors = len(os.listdir("/proc/self/fd"))
+    monkeypatch.setattr(os, "scandir", failing_scandir)
+    with pytest.raises(OSError, match="Too many open files"):
+        get_disk_usage(disk_usage_workspace)
+    monkeypatch.setattr(os, "scandir", original_scandir)
+    assert len(os.listdir("/proc/self/fd")) == descriptors
+
+
+@du_required
+def test_get_disk_usage_info_paths_keeps_its_interface(disk_usage_workspace):
+    """Keep the deprecated helper returning sizes and paths as ``du`` printed."""
+    info = get_disk_usage_info_paths(
+        disk_usage_workspace, ["du", "-a", "--block-size=1"], None
+    )
+    assert dict(zip(info[1::2], map(int, info[::2]))) == _du(disk_usage_workspace)
