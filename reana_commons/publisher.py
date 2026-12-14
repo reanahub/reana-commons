@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # This file is part of REANA.
-# Copyright (C) 2018, 2019, 2020, 2021, 2022, 2023 CERN.
+# Copyright (C) 2018, 2019, 2020, 2021, 2022, 2023, 2026 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -9,8 +9,11 @@
 
 import json
 import logging
+import os
+import time
 from typing import List, Optional
 
+import requests
 from kombu import Connection, Exchange, Queue
 
 from .config import (
@@ -19,7 +22,18 @@ from .config import (
     MQ_DEFAULT_FORMAT,
     MQ_DEFAULT_QUEUES,
     MQ_PRODUCER_MAX_RETRIES,
+    OPENAPI_SPECS,
 )
+
+WORKFLOW_STATUS_THROUGH_JOB_CONTROLLER = "REANA_WORKFLOW_STATUS_THROUGH_JOB_CONTROLLER"
+"""Environment variable making workflow engines publish their status through
+the job controller of their workflow, instead of to the message broker."""
+
+JOB_CONTROLLER_STATUS_TIMEOUT = 15
+"""Timeout in seconds of each attempt to send a status event to the job controller."""
+
+JOB_CONTROLLER_STATUS_DEADLINE = 60
+"""Time in seconds within which all attempts to send a status event end."""
 
 
 class BasePublisher(object):
@@ -33,6 +47,7 @@ class BasePublisher(object):
         exchange=None,
         durable=False,
         max_priority=None,
+        max_retries=None,
     ):
         """Initialise the BasePublisher class.
 
@@ -47,7 +62,12 @@ class BasePublisher(object):
         :param exchange: A class:`kombu.Exchange` where the messages will
             be delivered to, if not provided, it will be instantiated with
             the default configuration.
+        :param max_retries: Number of times to retry sending a message, by
+            default ``MQ_PRODUCER_MAX_RETRIES``.
         """
+        self._max_retries = (
+            MQ_PRODUCER_MAX_RETRIES if max_retries is None else max_retries
+        )
         self._routing_key = routing_key
         self._exchange = (
             exchange
@@ -98,7 +118,7 @@ class BasePublisher(object):
             self.producer,
             self.producer.publish,
             errback=self.__error_callback,
-            max_retries=MQ_PRODUCER_MAX_RETRIES,
+            max_retries=self._max_retries,
         )
         publish(
             json.dumps(msg),
@@ -119,7 +139,21 @@ class WorkflowStatusPublisher(BasePublisher):
     """Progress publisher to MQ."""
 
     def __init__(self, **kwargs):
-        """Initialise the WorkflowStatusPublisher class."""
+        """Initialise the WorkflowStatusPublisher class.
+
+        A workflow engine started with ``REANA_WORKFLOW_STATUS_THROUGH_JOB_CONTROLLER``
+        set to ``true`` sends its status to the job controller of its workflow,
+        which publishes it to the message broker, unless a connection is given.
+        """
+        self._job_controller_url = None
+        if (
+            kwargs.get("connection") is None
+            and os.getenv(WORKFLOW_STATUS_THROUGH_JOB_CONTROLLER, "").lower() == "true"
+        ):
+            self._job_controller_url = "{}/workflow_status".format(
+                OPENAPI_SPECS["reana-job-controller"][0]
+            )
+            return
         queue = "jobs-status"
         if "queue" not in kwargs:
             kwargs["queue"] = "jobs-status"
@@ -146,7 +180,67 @@ class WorkflowStatusPublisher(BasePublisher):
             "status": status,
             "message": message,
         }
-        self._publish(msg)
+        if self._job_controller_url:
+            self._send_to_job_controller(msg)
+        else:
+            self._publish(msg)
+
+    def _send_to_job_controller(self, msg):
+        """Send a status event to the job controller, retrying on its errors.
+
+        All attempts, including the pauses between them, end within
+        ``JOB_CONTROLLER_STATUS_DEADLINE`` seconds, so that a terminated
+        workflow engine sends its final status within its grace period.
+
+        :raises RuntimeError: if the job controller did not accept the event.
+        """
+        deadline = time.monotonic() + JOB_CONTROLLER_STATUS_DEADLINE
+        failure = "no time left"
+        session = requests.Session()
+        # The job controller is local, so proxy settings do not apply.
+        session.trust_env = False
+        try:
+            for attempt in range(MQ_PRODUCER_MAX_RETRIES + 1):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    response = session.post(
+                        self._job_controller_url,
+                        json=msg,
+                        timeout=min(JOB_CONTROLLER_STATUS_TIMEOUT, remaining),
+                    )
+                except requests.RequestException as error:
+                    failure = str(error)
+                else:
+                    if response.ok:
+                        logging.debug("Publisher: message sent: %s", msg)
+                        return
+                    failure = "{} {}".format(response.status_code, response.text)
+                    if response.status_code < 500:
+                        break
+                interval = attempt + 1
+                if (
+                    attempt == MQ_PRODUCER_MAX_RETRIES
+                    or deadline - time.monotonic() <= interval
+                ):
+                    break
+                logging.warning(
+                    f"Error while publishing: {failure}. "
+                    f"Retrying in {interval} seconds."
+                )
+                time.sleep(interval)
+        finally:
+            session.close()
+        raise RuntimeError(
+            "Could not publish the workflow status through the job controller: "
+            + failure
+        )
+
+    def close(self):
+        """Close connection."""
+        if not self._job_controller_url:
+            super(WorkflowStatusPublisher, self).close()
 
 
 class WorkflowSubmissionPublisher(BasePublisher):
