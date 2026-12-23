@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # This file is part of REANA.
-# Copyright (C) 2020, 2022 CERN.
+# Copyright (C) 2020, 2022, 2026 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -32,6 +32,7 @@ def test_unsupported(workflow_type, options, except_msg):
     with pytest.raises(REANAValidationError) as e:
         validate_operational_options(workflow_type, options)
     assert except_msg.format(workflow_type=workflow_type) in e.value.message
+    assert not e.value.message.startswith("==>")
 
 
 @pytest.mark.parametrize(

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # This file is part of REANA.
-# Copyright (C) 2020, 2021, 2022 CERN.
+# Copyright (C) 2020, 2021, 2022, 2026 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -31,9 +31,7 @@ def validate_operational_options(workflow_type, parsed_options):
     :returns: A dictionary which represents the valid workflow specification.
     """
     if not isinstance(parsed_options, dict):
-        raise REANAValidationError(
-            "==> ERROR: Operational options must be a dictionary."
-        )
+        raise REANAValidationError("Operational options must be a dictionary.")
     elif not parsed_options:
         return parsed_options
 
@@ -41,12 +39,12 @@ def validate_operational_options(workflow_type, parsed_options):
     for option in parsed_options.keys():
         if option not in available_options:
             raise REANAValidationError(
-                '==> ERROR: Operational option "{0}" not supported.'.format(option)
+                'Operational option "{0}" not supported.'.format(option)
             )
         translation = available_options[option].get(workflow_type)
         if not translation:
             raise REANAValidationError(
-                '==> ERROR: Operational option "{0}" not supported for'
+                'Operational option "{0}" not supported for'
                 " {1} workflows.".format(option, workflow_type)
             )
         # Override engine specific options
