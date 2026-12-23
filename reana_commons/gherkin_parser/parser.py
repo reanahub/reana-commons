@@ -1,5 +1,5 @@
 # This file is part of REANA.
-# Copyright (C) 2024 CERN.
+# Copyright (C) 2024, 2026 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -167,7 +167,6 @@ def map_steps_to_functions(steps: list, data_fetcher: DataFetcherBase):
                 found = True
                 break
         if not found:
-            logging.error(f"No step definition found for step: {step_text}")
             raise StepDefinitionNotFound(
                 f"No step definition found for step: {step_text}"
             )
@@ -212,8 +211,9 @@ def run_tests(
                     result = AnalysisTestStatus.failed
                     failed_testcase = step_text
                     error_log = str(e)
-                    logging.error(f"Scenario failed! Failed testcase: {step_text}")
-                    logging.error(f"Error log: {e}")
+                    # The caller reports failures from the returned results.
+                    logging.info(f"Scenario failed! Failed testcase: {step_text}")
+                    logging.info(f"Error log: {e}")
                     break
         test_results.append(
             TestResult(
