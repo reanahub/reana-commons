@@ -99,19 +99,46 @@ def _get_step_definition_lists(fetcher: DataFetcherBase):
     return step_definition_list
 
 
+def _fail(reason: str):
+    """Fail the current step, explaining the reason to the user."""
+    raise AssertionError(reason)
+
+
 def _get_single_file_size(workflow, filename, data_fetcher) -> Dict:
     """Return a dictionary with the size of a single file.
 
     The dictionary has two keys: "raw" and "human_readable", which contain the size
     in bytes and in human-readable format, respectively.
     """
-    files_info = data_fetcher.list_files(workflow, file_name=filename)
-    if len(files_info) == 1:
-        return files_info[0]["size"]
-    else:
-        raise Exception(
-            f"The specified file name ({filename}) is not in the workspace!"
+    path = _remove_prefixes(filename, ["./", "/"])
+    files_info = data_fetcher.list_files(workflow, file_name=path)
+    if not files_info:
+        _fail(f'No workspace entry matches "{filename}".')
+    if len(files_info) > 1:
+        _fail(
+            f'The workspace contains {len(files_info)} entries matching "{filename}"; '
+            "expected exactly one."
         )
+    return files_info[0]["size"]
+
+
+def _get_step_job(workflow, step_name, data_fetcher) -> Dict:
+    """Return the job logs of the given step, or fail if there is no such job."""
+    job_logs = json.loads(
+        data_fetcher.get_workflow_logs(workflow, steps=[step_name])["logs"]
+    )["job_logs"]
+    if not job_logs:
+        _fail(f'No job was found for the step "{step_name}".')
+    _, job = job_logs.popitem()
+    return job
+
+
+def _minutes_limit(n_minutes: str) -> float:
+    """Return the duration limit in minutes, or fail if it is not a number."""
+    try:
+        return float(n_minutes)
+    except ValueError:
+        _fail(f'The duration limit "{n_minutes}" must be a number of minutes.')
 
 
 def _get_total_workspace_size(workflow, data_fetcher) -> int:
@@ -158,9 +185,9 @@ def _human_readable_to_raw(dim: str) -> int:
         if unit in units:
             return int(size * units[unit])
         else:
-            raise ValueError(f'Unknown unit "{unit}"')
+            _fail(f'The size "{dim}" has an unknown unit "{unit}".')
 
-    raise ValueError(f'Unable to parse "{dim}"')
+    _fail(f'The size "{dim}" cannot be parsed.')
 
 
 def _is_file_in_workspace(workflow: str, filename: str, data_fetcher) -> bool:
@@ -283,9 +310,11 @@ def _test_workflow_status(workflow, status_workflow, data_fetcher):
     """
     status_workflow = _strip_quotes(status_workflow)
     response = data_fetcher.get_workflow_status(workflow)
-    assert (
-        response["status"] == status_workflow
-    ), f'The workflow "{workflow}" is not "{status_workflow}". Its status is "{response["status"]}".'
+    if response["status"] != status_workflow:
+        _fail(
+            f'The status of the workflow "{workflow}" is "{response["status"]}"; '
+            f'expected "{status_workflow}".'
+        )
 
 
 @then("the outputs should be included in the workspace")
@@ -308,9 +337,8 @@ def workspace_include_all_outputs(workflow, data_fetcher):
         spec_outputs.get("files", []) or [] + spec_outputs.get("directories", []) or []
     )
     for filename in outputs:
-        assert (
-            _is_file_in_workspace(workflow, filename, data_fetcher) is True
-        ), f'The workspace does not contain "{filename}"!'
+        if not _is_file_in_workspace(workflow, filename, data_fetcher):
+            _fail(f'The workspace does not contain "{filename}".')
 
 
 @then('the workspace should include "{filename}"')
@@ -330,9 +358,9 @@ def workspace_include_specific_file(workflow, filename, data_fetcher):
 
     This test will pass only if the workspace contains ``{filename}``.
     """
-    assert (
-        _is_file_in_workspace(workflow, filename, data_fetcher) is True
-    ), f'The workspace does not contain "{filename}"!'
+    filename = _strip_quotes(filename)
+    if not _is_file_in_workspace(workflow, filename, data_fetcher):
+        _fail(f'The workspace does not contain "{filename}".')
 
 
 @then("the workspace should not include {filename}")
@@ -352,9 +380,9 @@ def workspace_do_not_include_specific_file(workflow, filename, data_fetcher):
 
     This test will pass only if the workspace does not contain ``{filename}``.
     """
-    assert (
-        _is_file_in_workspace(workflow, filename, data_fetcher) is False
-    ), f'The workspace contains "{filename}"!'
+    filename = _strip_quotes(filename)
+    if _is_file_in_workspace(workflow, filename, data_fetcher):
+        _fail(f'The workspace contains "{filename}".')
 
 
 @then('the logs should contain "{content}"')
@@ -371,9 +399,11 @@ def logs_contain(workflow, content, data_fetcher):
 
     This test will pass only if the logs (either engine or job logs) contain ``{content}``.
     """
-    assert _engine_logs_contain(workflow, content, data_fetcher) or _job_logs_contain(
-        workflow, content, data_fetcher
-    ), f'The logs do not contain "{content}"!'
+    if not (
+        _engine_logs_contain(workflow, content, data_fetcher)
+        or _job_logs_contain(workflow, content, data_fetcher)
+    ):
+        _fail(f'The logs do not contain "{content}".')
 
 
 @then('the engine logs should contain "{content}"')
@@ -390,9 +420,8 @@ def logs_engine_contain(workflow, content, data_fetcher):
 
     This test will pass only if the engine logs contain ``{content}``.
     """
-    assert _engine_logs_contain(
-        workflow, content, data_fetcher
-    ), f'The engine logs do not contain "{content}"!'
+    if not _engine_logs_contain(workflow, content, data_fetcher):
+        _fail(f'The engine logs do not contain "{content}".')
 
 
 @then('the job logs should contain "{content}"')
@@ -409,9 +438,8 @@ def logs_job_contain(workflow, content, data_fetcher):
 
     This test will pass only if the job logs contain ``{content}``.
     """
-    assert _job_logs_contain(
-        workflow, content, data_fetcher
-    ), f'The job logs do not contain "{content}"!'
+    if not _job_logs_contain(workflow, content, data_fetcher):
+        _fail(f'The job logs do not contain "{content}".')
 
 
 @then('the job logs for the step {step_name} should contain "{content}"')
@@ -432,17 +460,9 @@ def logs_step_contain(workflow, step_name, content, data_fetcher):
     This test will pass only if the job logs relative to the step ``{step_name}`` contain ``{content}``.
     """
     step_name = _strip_quotes(step_name)
-    logs_contain(workflow, content, data_fetcher)
-    try:
-        _, logs_for_step = json.loads(
-            data_fetcher.get_workflow_logs(workflow, steps=[step_name])["logs"]
-        )["job_logs"].popitem()
-    except KeyError:
-        # The dictionary is empty, thus the step name is invalid
-        raise Exception("The specified step name is invalid!")
-    assert (
-        content in logs_for_step["logs"]
-    ), f'The logs for the step "{step_name}" do not contain the specified content "{content}". Logs: "{logs_for_step["logs"]}"'
+    job = _get_step_job(workflow, step_name, data_fetcher)
+    if content not in job["logs"]:
+        _fail(f'The job logs for the step "{step_name}" do not contain "{content}".')
 
 
 @then('the file {filename} should include "{content}"')
@@ -464,14 +484,16 @@ def file_content_contain(workflow, filename, content, data_fetcher):
     contains the required ``{content}``.
     """
     filename = _strip_quotes(filename)
-    if not filename.startswith("/"):
-        filename = f"/{filename}"  # Add leading slash if needed
-    file_content, file_name, is_archive = data_fetcher.download_file(workflow, filename)
+    path = filename if filename.startswith("/") else f"/{filename}"
+    file_content, file_name, is_archive = data_fetcher.download_file(workflow, path)
     if is_archive:
         raise StepSkipped("This test is not supported for archive files.")
-    assert content in file_content.decode(
-        "utf-8"
-    ), f'The file does not contain "{content}"!'
+    try:
+        text = file_content.decode("utf-8")
+    except UnicodeDecodeError:
+        _fail(f'The file "{filename}" is not valid UTF-8 text.')
+    if content not in text:
+        _fail(f'The file "{filename}" does not contain "{content}".')
 
 
 @then("the {algorithm} checksum of the file {filename} should be {checksum}")
@@ -493,10 +515,12 @@ def file_checksum(workflow, algorithm, filename, checksum, data_fetcher):
     filename = _strip_quotes(filename)
     checksum = _strip_quotes(checksum)
     algorithm = _strip_quotes(algorithm)
+    expected_checksum = checksum
     supported_algorithms = {"sha256", "sha512", "md5", "adler32"}
     if algorithm.lower() not in supported_algorithms:
-        raise Exception(
-            f"The specified checksum algorithm is not supported! Supported algorithms: {supported_algorithms}"
+        _fail(
+            f'The checksum algorithm "{algorithm}" is not supported; '
+            "use sha256, sha512, md5 or adler32."
         )
     file_content, file_name, is_archive = data_fetcher.download_file(workflow, filename)
     # Checksum the file content
@@ -508,9 +532,11 @@ def file_checksum(workflow, algorithm, filename, checksum, data_fetcher):
         h = hashlib.new(algorithm.upper())
         h.update(file_content)
         computed_hash = h.hexdigest()
-    assert (
-        computed_hash == checksum
-    ), f'The checksum of the file "{filename}" is not "{checksum}"! Actual checksum: "{computed_hash}"'
+    if computed_hash != checksum:
+        _fail(
+            f'The {algorithm.lower()} checksum of the file "{filename}" '
+            f'is "{computed_hash}"; expected "{expected_checksum}".'
+        )
 
 
 @then("the workflow run duration should be less than {n_minutes} minutes")
@@ -527,6 +553,7 @@ def duration_minimum_workflow(workflow, n_minutes, data_fetcher):
     This test will pass only if the analysis run took less than ``{n_minutes}`` minutes.
     """
     n_minutes = _strip_quotes(n_minutes)
+    limit = _minutes_limit(n_minutes)
     status = data_fetcher.get_workflow_status(workflow)
     run_finished_at = datetime.strptime(
         status["progress"]["run_finished_at"], DATETIME_FORMAT
@@ -535,9 +562,11 @@ def duration_minimum_workflow(workflow, n_minutes, data_fetcher):
         status["progress"]["run_started_at"], DATETIME_FORMAT
     )
     duration = (run_finished_at - run_started_at).total_seconds()
-    assert duration / 60 < float(
-        n_minutes
-    ), f"The workflow took more than {n_minutes} minutes to complete! Run duration: {duration / 60} minutes"
+    if duration / 60 >= limit:
+        _fail(
+            f"The workflow took {duration / 60:.2f} minutes; "
+            f"expected less than {n_minutes} minutes."
+        )
 
 
 @then("the duration of the step {step_name} should be less than {n_minutes} minutes")
@@ -557,24 +586,17 @@ def duration_minimum_step(workflow, step_name, n_minutes, data_fetcher):
     """
     step_name = _strip_quotes(step_name)
     n_minutes = _strip_quotes(n_minutes)
-    _, logs_for_step = json.loads(
-        data_fetcher.get_workflow_logs(workflow, steps=[step_name])["logs"]
-    )["job_logs"].popitem()
-    try:
-        _, logs_for_step = json.loads(
-            data_fetcher.get_workflow_logs(workflow, steps=[step_name])["logs"]
-        )["job_logs"].popitem()
-    except KeyError:
-        # The dictionary is empty, thus the step name is invalid
-        raise Exception("The specified step name is invalid!")
-
+    limit = _minutes_limit(n_minutes)
+    logs_for_step = _get_step_job(workflow, step_name, data_fetcher)
     duration = (
         datetime.strptime(logs_for_step["finished_at"], DATETIME_FORMAT)
         - datetime.strptime(logs_for_step["started_at"], DATETIME_FORMAT)
     ).total_seconds()
-    assert duration / 60 < float(
-        n_minutes
-    ), f"The step took more than {n_minutes} minutes to complete! Run duration: {duration / 60} minutes"
+    if duration / 60 >= limit:
+        _fail(
+            f'The step "{step_name}" took {duration / 60:.2f} minutes; '
+            f"expected less than {n_minutes} minutes."
+        )
 
 
 @then("the size of the file {filename} should be exactly {dim}")
@@ -593,11 +615,13 @@ def exact_file_size(workflow, filename, dim, data_fetcher):
     has the required size ``{dim}``.
     """
     dim = _human_readable_to_raw(_strip_quotes(dim))
-    filename = _remove_prefixes(_strip_quotes(filename), ["./", "/"])
+    filename = _strip_quotes(filename)
     file_size_dict = _get_single_file_size(workflow, filename, data_fetcher)
-    assert (
-        file_size_dict["raw"] == dim
-    ), f'The size of the file "{filename}" is not {dim}! Actual size: {file_size_dict["raw"]} bytes ({file_size_dict["human_readable"]})'
+    if file_size_dict["raw"] != dim:
+        _fail(
+            f'The size of the file "{filename}" is {file_size_dict["raw"]} bytes; '
+            f"expected {dim} bytes."
+        )
 
 
 @then("the size of the file {filename} should be between {dim1} and {dim2}")
@@ -622,11 +646,13 @@ def approximate_file_size(workflow, filename, dim1, dim2, data_fetcher):
     # Reorder the dimensions if needed
     if dim1_raw > dim2_raw:
         dim1_raw, dim2_raw = dim2_raw, dim1_raw
-    filename = _remove_prefixes(_strip_quotes(filename), ["./", "/"])
+    filename = _strip_quotes(filename)
     file_size_dict = _get_single_file_size(workflow, filename, data_fetcher)
-    assert (
-        dim1_raw <= file_size_dict["raw"] <= dim2_raw
-    ), f'The size of the file "{filename}" is not between {dim1} and {dim2} bytes! Actual size: {file_size_dict["raw"]} bytes ({file_size_dict["human_readable"]}).'
+    if not dim1_raw <= file_size_dict["raw"] <= dim2_raw:
+        _fail(
+            f'The size of the file "{filename}" is {file_size_dict["raw"]} bytes; '
+            f"expected between {dim1_raw} and {dim2_raw} bytes."
+        )
 
 
 @then("the workspace size should be less than {dim}")
@@ -644,9 +670,11 @@ def workspace_size_maximum(workflow, dim, data_fetcher):
     """
     dim_raw = _human_readable_to_raw(_strip_quotes(dim))
     workspace_dim = _get_total_workspace_size(workflow, data_fetcher)
-    assert (
-        workspace_dim <= dim_raw
-    ), f"The workspace size is more than {dim}! Workspace size: {workspace_dim} bytes"
+    if workspace_dim > dim_raw:
+        _fail(
+            f"The workspace size is {workspace_dim} bytes; "
+            f"expected at most {dim_raw} bytes."
+        )
 
 
 @then("the workspace size should be more than {dim}")
@@ -664,6 +692,8 @@ def workspace_size_minimum(workflow, dim, data_fetcher):
     """
     dim_raw = _human_readable_to_raw(_strip_quotes(dim))
     workspace_dim = _get_total_workspace_size(workflow, data_fetcher)
-    assert (
-        workspace_dim >= dim_raw
-    ), f"The workspace size is less than {dim}! Workspace size: {workspace_dim} bytes"
+    if workspace_dim < dim_raw:
+        _fail(
+            f"The workspace size is {workspace_dim} bytes; "
+            f"expected at least {dim_raw} bytes."
+        )

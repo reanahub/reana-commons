@@ -1,5 +1,5 @@
 # This file is part of REANA.
-# Copyright (C) 2024 CERN.
+# Copyright (C) 2024, 2026 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -138,7 +138,7 @@ def test_test_result_fail(mock_data_fetcher):
         (
             {"status": "finished"},
             AnalysisTestStatus.failed,
-            'The workflow "test-workflow" is not "failed". Its status is "finished".',
+            'The status of the workflow "test-workflow" is "finished"; expected "failed".',
         ),
         ({"status": "failed"}, AnalysisTestStatus.passed, None),
     ],
@@ -168,6 +168,4 @@ def test_test_expected_workflow_fail_not_skipped(
         if expected_error_log is None:
             assert scenario.error_log is None
         else:
-            # Recent pytest versions append assertion introspection after
-            # the stable user-facing error message.
-            assert scenario.error_log.startswith(expected_error_log)
+            assert scenario.error_log == expected_error_log
