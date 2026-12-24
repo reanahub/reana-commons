@@ -242,11 +242,12 @@ def _job_logs_contain(workflow, content, data_fetcher):
 
 
 def _engine_logs_contain(workflow, content, data_fetcher):
-    log_data = data_fetcher.get_workflow_logs(workflow)["logs"]
-    engine_log = (json.loads(log_data)["workflow_logs"] or "") + (
-        json.loads(log_data)["engine_specific"] or ""
-    )
-    return content in engine_log
+    logs = json.loads(data_fetcher.get_workflow_logs(workflow)["logs"])
+    engine_specific = logs["engine_specific"] or ""
+    if not isinstance(engine_specific, str):
+        # Engines such as Yadage return structured metadata instead of text.
+        engine_specific = json.dumps(engine_specific)
+    return content in (logs["workflow_logs"] or "") + engine_specific
 
 
 @when("the workflow execution completes")
@@ -333,8 +334,8 @@ def workspace_include_all_outputs(workflow, data_fetcher):
     """
     specs = data_fetcher.get_workflow_specification(workflow)
     spec_outputs = specs.get("specification", {}).get("outputs", {})
-    outputs = (
-        spec_outputs.get("files", []) or [] + spec_outputs.get("directories", []) or []
+    outputs = (spec_outputs.get("files") or []) + (
+        spec_outputs.get("directories") or []
     )
     for filename in outputs:
         if not _is_file_in_workspace(workflow, filename, data_fetcher):
@@ -532,6 +533,7 @@ def file_checksum(workflow, algorithm, filename, checksum, data_fetcher):
         h = hashlib.new(algorithm.upper())
         h.update(file_content)
         computed_hash = h.hexdigest()
+        checksum = checksum.lower()
     if computed_hash != checksum:
         _fail(
             f'The {algorithm.lower()} checksum of the file "{filename}" '

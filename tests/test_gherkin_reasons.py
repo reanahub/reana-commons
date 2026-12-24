@@ -231,3 +231,42 @@ def test_reason_invalid_size(size, expected, mock_data_fetcher):
         expected
     )
     mock_data_fetcher.get_workflow_disk_usage.assert_not_called()
+
+
+def test_outputs_include_directories(mock_data_fetcher):
+    """Check the declared output directories as well as the files."""
+    mock_data_fetcher.get_workflow_specification.return_value = {
+        "specification": {
+            "outputs": {"files": ["input.txt"], "directories": ["results"]}
+        }
+    }
+    assert (
+        _reason(functions.workspace_include_all_outputs, mock_data_fetcher)
+        == 'The workspace does not contain "results".'
+    )
+
+
+def test_engine_logs_with_structured_metadata(mock_data_fetcher):
+    """Search structured engine metadata, as returned by Yadage."""
+    mock_data_fetcher.get_workflow_logs.return_value = {
+        "logs": json.dumps(
+            {
+                "workflow_logs": "",
+                "engine_specific": {"dag": {"nodes": ["fitdata"]}},
+                "job_logs": {},
+            }
+        )
+    }
+    functions.logs_engine_contain("test-workflow", "fitdata", mock_data_fetcher)
+    assert (
+        _reason(functions.logs_engine_contain, "absent", mock_data_fetcher)
+        == 'The engine logs do not contain "absent".'
+    )
+
+
+def test_checksum_in_upper_case(mock_data_fetcher):
+    """Accept a checksum written in upper case."""
+    mock_data_fetcher.download_file.return_value = (b"hello", "data.txt", False)
+    functions.file_checksum(
+        "test-workflow", "sha256", "data.txt", SHA256_HELLO.upper(), mock_data_fetcher
+    )
