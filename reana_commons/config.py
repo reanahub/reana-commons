@@ -580,13 +580,15 @@ REANA_RESOURCE_HEALTH_COLORS = {
 }
 """REANA mapping between resource health statuses and click-compatible colors."""
 
-KUBERNETES_MEMORY_UNITS = ["E", "P", "T", "G", "M", "K"]
-"""Kubernetes valid memory units"""
+KUBERNETES_MEMORY_UNITS = ["E", "P", "T", "G", "M", "k"]
+"""Kubernetes valid decimal memory units.
 
-KUBERNETES_MEMORY_FORMAT = r"(?:(?P<value_bytes>\d+)|(?P<value_unit>(\d+[.])?\d+)(?P<unit>[{}])(?P<binary>i?))$".format(
-    "".join(KUBERNETES_MEMORY_UNITS)
-)
-"""Kubernetes valid memory format regular expression e.g. Ki, M, Gi, G, etc."""
+The binary units add an ``i``, e.g. ``Gi``. As in Kubernetes, the decimal kilo
+unit is ``k`` and the binary one is ``Ki``.
+"""
+
+KUBERNETES_MEMORY_FORMAT = r"(?:(?P<value_bytes>\d+)|(?P<value_unit>(\d+[.])?\d+)(?P<unit>[EPTGM]|k(?!i)|K(?=i))(?P<binary>i?))$"
+"""Kubernetes valid memory format regular expression e.g. k, Ki, M, Gi, G, etc."""
 
 KUBERNETES_CPU_FORMAT = r"^(?P<value_millicpu>[1-9]\d*)m$|^(?P<value_cpu>(0*[1-9]\d*(\.\d+)?|0*\.\d*[1-9]\d*))$"
 """Kubernetes valid CPU format regex. Supports formats such as "0.1" (or "100m"), "0.9" (or "900m"). Values must be greater than 0."""

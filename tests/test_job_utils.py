@@ -117,7 +117,10 @@ def test_kubernetes_cpu_to_millicores(k8s_cpu, millicores):
     "memory,output",
     [
         ("2048", True),
-        ("100K", True),
+        ("100k", True),
+        ("100Ki", True),
+        ("100K", False),
+        ("100ki", False),
         ("8Mi", True),
         ("1.5Gi", True),
         ("7Gi", True),
@@ -147,7 +150,8 @@ def test_validate_kubernetes_memory_format(memory, output):
     [
         (100, 100),
         ("2048", 2048),
-        ("100K", 100000),
+        ("100k", 100000),
+        ("100Ki", 100 * 1024),
         ("8Mi", 8 * 1024**2),
         ("3.5Gi", 3.5 * 1024**3),
         ("7Gi", 7 * 1024**3),

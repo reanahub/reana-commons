@@ -57,7 +57,7 @@ def kubernetes_memory_to_bytes(memory):
         "K": {"decimal": 1000, "binary": 1024},
     }
 
-    return value * multiplier[unit][power]
+    return value * multiplier[unit.upper()][power]
 
 
 def kubernetes_cpu_to_millicores(cpu):
