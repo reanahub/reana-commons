@@ -314,6 +314,36 @@ def test_validation_load_error_accepts_null_reana_specification():
     assert result["errors"][0]["code"] == "load"
 
 
+@pytest.mark.parametrize(
+    "spec_file", ["reana_server.json", "reana_workflow_controller.json"]
+)
+@pytest.mark.parametrize(
+    "size",
+    [
+        {"raw": None, "human_readable": None},
+        {"raw": 0, "human_readable": "0 Bytes"},
+        {"raw": -1, "human_readable": ""},
+    ],
+)
+def test_workflow_list_accepts_unknown_workspace_size(spec_file, size):
+    """Bravado accepts unknown workspace sizes, and those of older servers."""
+    spec_resource = files("reana_commons") / "openapi_specifications" / spec_file
+    client = SwaggerClient.from_spec(
+        json.loads(spec_resource.read_text()),
+        config={"validate_responses": True},
+    )
+    reply = {"items": [{"id": "1", "name": "workflow.1", "size": size}]}
+    response = IncomingResponseMock(
+        status_code=200,
+        headers={"content-type": "application/json"},
+        json=lambda: reply,
+    )
+
+    result = unmarshal_response(response, client.api.get_workflows.operation)
+
+    assert result["items"][0]["size"] == size
+
+
 def test_reana_server_openapi_spec_does_not_declare_query_access_tokens():
     """REANA Server OpenAPI spec must not require token query parameters."""
     spec_path = files("reana_commons") / "openapi_specifications" / "reana_server.json"
