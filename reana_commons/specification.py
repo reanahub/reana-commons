@@ -100,6 +100,8 @@ def load_workflow_spec_from_reana_yaml(
 
     workflow_type = reana_yaml["workflow"]["type"]
     workflow_file = reana_yaml["workflow"].get("file")
+    if workflow_type == "serial" and workspace_path and workflow_file:
+        workflow_file = os.path.join(workspace_path, workflow_file)
     return load_workflow_spec(
         workflow_type, workflow_file, **_prepare_kwargs(reana_yaml)
     )

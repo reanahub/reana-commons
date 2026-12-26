@@ -7,19 +7,65 @@
 # under the terms of the MIT License; see LICENSE file for more details.
 """REANA-Commons specification utils tests."""
 
+import json
 import pathlib
 import pytest
 import sys
 import yaml
+from jsonschema import ValidationError
 
 from reana_commons.specification import (
     load_reana_spec,
     load_input_parameters,
+    load_workflow_spec,
     load_workflow_spec_from_reana_yaml,
 )
 from reana_commons.validation.images import extract_images
 from reana_commons.specification_paths import gather_validation_members
 from reana_commons.errors import REANAValidationError
+
+
+def test_serial_workflow_file(tmp_path):
+    """Resolve the file in the workspace and keep placeholders until execution."""
+    steps = {"steps": [{"environment": "ubuntu:24.04", "commands": ["echo ${events}"]}]}
+    workflow_file = tmp_path / "steps.json"
+    workflow_file.write_text(json.dumps(steps))
+    path = tmp_path / "reana.yaml"
+    path.write_text(
+        "inputs:\n"
+        "  parameters: {events: 2000}\n"
+        "workflow:\n"
+        "  type: serial\n"
+        "  file: steps.json\n"
+    )
+
+    loaded = load_reana_spec(str(path), workspace_path=str(tmp_path))
+    assert loaded["workflow"]["specification"] == steps
+    expanded = load_workflow_spec(
+        "serial", str(workflow_file), parameters=loaded["inputs"]["parameters"]
+    )
+    assert expanded["steps"][0]["commands"] == ["echo 2000"]
+
+
+def test_serial_workflow_file_missing_steps(tmp_path):
+    """Report a schema error before accessing the missing steps."""
+    workflow_file = tmp_path / "steps.json"
+    workflow_file.write_text("{}")
+    with pytest.raises(ValidationError, match="'steps' is a required property"):
+        load_workflow_spec("serial", str(workflow_file), specification=None)
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("htcondor_max_runtime", "invalid"), ("htcondor_request_cpus", "0")],
+)
+def test_serial_workflow_file_checks_htcondor(tmp_path, field, value):
+    """Apply both HTCondor checks to steps read from a JSON file."""
+    workflow_file = tmp_path / "steps.json"
+    step = {"commands": ["ls"], field: value}
+    workflow_file.write_text(json.dumps({"steps": [step]}))
+    with pytest.raises(Exception, match="Invalid input in htcondor_"):
+        load_workflow_spec("serial", str(workflow_file), specification=None)
 
 
 @pytest.mark.parametrize("legacy", [False, True])
