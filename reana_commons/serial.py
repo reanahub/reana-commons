@@ -161,31 +161,29 @@ serial_workflow_schema = {
 }
 
 
-def serial_load(workflow_file, specification, parameters=None, original=None, **kwargs):
-    """Validate and return a expanded REANA Serial workflow specification.
+def serial_load(
+    workflow_file, specification=None, parameters=None, original=None, **kwargs
+):
+    """Validate and return an expanded REANA Serial workflow specification.
 
-    :param workflow_file: A specification file compliant with
-        REANA Serial workflow specification.
+    :param workflow_file: JSON file to read when no inline specification is given.
+    :param specification: Inline REANA Serial workflow specification.
     :returns: A dictionary which represents the valid Serial workflow with all
         parameters expanded.
     """
+    if not specification and workflow_file:
+        with open(workflow_file) as f:
+            specification = json.load(f)
+
+    validate(specification, serial_workflow_schema)
+
     if not check_htcondor_max_runtime(specification):
         raise Exception("Invalid input in htcondor_max_runtime.")
 
     if not check_htcondor_request_parameters(specification):
         raise Exception("Invalid input in htcondor_request_* parameters.")
 
-    parameters = parameters or {}
-
-    if not specification:
-        with open(workflow_file, "r") as f:
-            specification = json.loads(f.read())
-
-    expanded_specification = _expand_parameters(specification, parameters, original)
-
-    validate(specification, serial_workflow_schema)
-
-    return expanded_specification
+    return _expand_parameters(specification, parameters or {}, original)
 
 
 def _expand_parameters(specification, parameters, original=None):
