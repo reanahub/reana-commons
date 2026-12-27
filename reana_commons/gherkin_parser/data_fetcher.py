@@ -1,5 +1,5 @@
 # This file is part of REANA.
-# Copyright (C) 2024 CERN.
+# Copyright (C) 2024, 2026 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -57,8 +57,10 @@ class DataFetcherBase(ABC):
         :param page: page number of returned log list.
         :param size: page size of returned log list.
 
-        :return: a dictionary with a ``logs`` key containing a JSON string that
-                contains the requested logs.
+        :return: the logs reply of the server, a dictionary whose ``logs`` key
+                holds an object with ``workflow_logs``, ``job_logs`` (a list of
+                jobs in creation order), ``service_logs`` and
+                ``engine_specific``.
         """
         pass
 

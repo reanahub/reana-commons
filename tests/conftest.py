@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # This file is part of REANA.
-# Copyright (C) 2018, 2019, 2021, 2022, 2023, 2024 CERN.
+# Copyright (C) 2018, 2019, 2021, 2022, 2023, 2024, 2026 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -103,7 +103,30 @@ def mock_data_fetcher():
         ]
     }
     mock_data_fetcher.get_workflow_logs.return_value = {
-        "logs": '{"engine_specific": "", "workflow_logs": "This is the workflow engine log output.And\\nthis\\nis a\\nmultiline string", "job_logs": {"job-id-1": {"name": "job-name-1", "logs": "Job logs of the job 1", "started_at": "2018-10-29T12:51:04", "finished_at": "2018-10-29T12:51:37"}, "job-id-2": {"name": "job-name-2", "logs": "Job logs of the job 2", "finished_at": "2018-10-29T12:55:01", "started_at": "2018-10-29T12:51:38"}}}'
+        "logs": {
+            "engine_specific": None,
+            "workflow_logs": (
+                "This is the workflow engine log output.And\nthis\nis a\n"
+                "multiline string"
+            ),
+            "job_logs": [
+                {
+                    "id": "job-id-1",
+                    "job_name": "job-name-1",
+                    "logs": "Job logs of the job 1",
+                    "started_at": "2018-10-29T12:51:04",
+                    "finished_at": "2018-10-29T12:51:37",
+                },
+                {
+                    "id": "job-id-2",
+                    "job_name": "job-name-2",
+                    "logs": "Job logs of the job 2",
+                    "started_at": "2018-10-29T12:51:38",
+                    "finished_at": "2018-10-29T12:55:01",
+                },
+            ],
+            "service_logs": {},
+        }
     }
     mock_data_fetcher.get_workflow_specification.return_value = {
         "specification": {"outputs": {"files": ["output1.png", "output/data.txt"]}}

@@ -6,8 +6,6 @@
 
 """Test the reasons given for failed analysis test steps."""
 
-import json
-
 import pytest
 
 from reana_commons.gherkin_parser import functions
@@ -24,17 +22,15 @@ def _reason(step, *args, **kwargs):
 
 def _logs_for_steps(mock_data_fetcher):
     """Make the data fetcher return only the jobs of the requested steps."""
-    all_logs = json.loads(mock_data_fetcher.get_workflow_logs.return_value["logs"])
+    all_logs = mock_data_fetcher.get_workflow_logs.return_value["logs"]
 
     def get_workflow_logs(workflow, steps=None):
         logs = dict(all_logs)
         if steps:
-            logs["job_logs"] = {
-                job_id: job
-                for job_id, job in all_logs["job_logs"].items()
-                if job["name"] in steps
-            }
-        return {"logs": json.dumps(logs)}
+            logs["job_logs"] = [
+                job for job in all_logs["job_logs"] if job["job_name"] in steps
+            ]
+        return {"logs": logs}
 
     mock_data_fetcher.get_workflow_logs.side_effect = get_workflow_logs
 
@@ -100,6 +96,65 @@ def test_reason_step_logs(mock_data_fetcher):
     assert (
         _reason(functions.logs_step_contain, "missing", "job", mock_data_fetcher)
         == 'No job was found for the step "missing".'
+    )
+
+
+def test_step_logs_of_the_latest_job(mock_data_fetcher):
+    """Check the most recently created job of a step that ran several times."""
+    jobs = mock_data_fetcher.get_workflow_logs.return_value["logs"]["job_logs"]
+    jobs.append(dict(jobs[0], id="job-id-3", logs="Job logs of the retry"))
+    _logs_for_steps(mock_data_fetcher)
+    functions.logs_step_contain(
+        "test-workflow", "job-name-1", "retry", mock_data_fetcher
+    )
+    assert (
+        _reason(functions.logs_step_contain, "job-name-1", "job 1", mock_data_fetcher)
+        == 'The job logs for the step "job-name-1" do not contain "job 1".'
+    )
+
+
+def test_step_logs_of_unfiltered_replies(mock_data_fetcher):
+    """Check the jobs of the step when the reply carries the jobs of all steps."""
+    jobs = mock_data_fetcher.get_workflow_logs.return_value["logs"]["job_logs"]
+    functions.logs_step_contain(
+        "test-workflow", "job-name-1", "job 1", mock_data_fetcher
+    )
+    assert (
+        _reason(functions.logs_step_contain, "job-name-1", "job 2", mock_data_fetcher)
+        == 'The job logs for the step "job-name-1" do not contain "job 2".'
+    )
+    assert (
+        _reason(functions.logs_step_contain, "missing", "job", mock_data_fetcher)
+        == 'No job was found for the step "missing".'
+    )
+    assert jobs[-1]["job_name"] != "job-name-1"
+
+
+def test_reason_logs_without_records(mock_data_fetcher):
+    """Treat logs that were never recorded as empty."""
+    logs = mock_data_fetcher.get_workflow_logs.return_value["logs"]
+    logs["workflow_logs"] = None
+    for job in logs["job_logs"]:
+        job["logs"] = None
+    _logs_for_steps(mock_data_fetcher)
+    assert (
+        _reason(functions.logs_contain, "job", mock_data_fetcher)
+        == 'The logs do not contain "job".'
+    )
+    assert (
+        _reason(functions.logs_step_contain, "job-name-1", "job", mock_data_fetcher)
+        == 'The job logs for the step "job-name-1" do not contain "job".'
+    )
+
+
+def test_reason_step_duration_unfinished(mock_data_fetcher):
+    """Name a step that has not finished."""
+    jobs = mock_data_fetcher.get_workflow_logs.return_value["logs"]["job_logs"]
+    jobs[1]["finished_at"] = None
+    _logs_for_steps(mock_data_fetcher)
+    assert (
+        _reason(functions.duration_minimum_step, "job-name-2", "5", mock_data_fetcher)
+        == 'The step "job-name-2" has not finished.'
     )
 
 
@@ -249,15 +304,15 @@ def test_outputs_include_directories(mock_data_fetcher):
 def test_engine_logs_with_structured_metadata(mock_data_fetcher):
     """Search structured engine metadata, as returned by Yadage."""
     mock_data_fetcher.get_workflow_logs.return_value = {
-        "logs": json.dumps(
-            {
-                "workflow_logs": "",
-                "engine_specific": {"dag": {"nodes": ["fitdata"]}},
-                "job_logs": {},
-            }
-        )
+        "logs": {
+            "workflow_logs": "",
+            "engine_specific": {"dag": {"nodes": ["fitdata", "réco"]}},
+            "job_logs": [],
+            "service_logs": {},
+        }
     }
     functions.logs_engine_contain("test-workflow", "fitdata", mock_data_fetcher)
+    functions.logs_engine_contain("test-workflow", '"réco"', mock_data_fetcher)
     assert (
         _reason(functions.logs_engine_contain, "absent", mock_data_fetcher)
         == 'The engine logs do not contain "absent".'

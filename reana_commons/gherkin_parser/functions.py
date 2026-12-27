@@ -123,14 +123,15 @@ def _get_single_file_size(workflow, filename, data_fetcher) -> Dict:
 
 
 def _get_step_job(workflow, step_name, data_fetcher) -> Dict:
-    """Return the job logs of the given step, or fail if there is no such job."""
-    job_logs = json.loads(
-        data_fetcher.get_workflow_logs(workflow, steps=[step_name])["logs"]
-    )["job_logs"]
-    if not job_logs:
+    """Return the most recently created job of the given step, or fail."""
+    job_logs = data_fetcher.get_workflow_logs(workflow, steps=[step_name])["logs"][
+        "job_logs"
+    ]
+    # Jobs come in creation order, so the last one is the latest attempt.
+    jobs = [job for job in job_logs if job["job_name"] == step_name]
+    if not jobs:
         _fail(f'No job was found for the step "{step_name}".')
-    _, job = job_logs.popitem()
-    return job
+    return jobs[-1]
 
 
 def _minutes_limit(n_minutes: str) -> float:
@@ -233,20 +234,17 @@ def _remove_prefixes(string: str, prefixes: List[str]) -> str:
 
 
 def _job_logs_contain(workflow, content, data_fetcher):
-    log_data = data_fetcher.get_workflow_logs(workflow)["logs"]
-    job_logs = json.loads(log_data)["job_logs"]
-    for step_info in job_logs.values():
-        if content in step_info["logs"]:
-            return True
-    return False
+    job_logs = data_fetcher.get_workflow_logs(workflow)["logs"]["job_logs"]
+    return any(content in (job["logs"] or "") for job in job_logs)
 
 
 def _engine_logs_contain(workflow, content, data_fetcher):
-    logs = json.loads(data_fetcher.get_workflow_logs(workflow)["logs"])
-    engine_specific = logs["engine_specific"] or ""
-    if not isinstance(engine_specific, str):
-        # Engines such as Yadage return structured metadata instead of text.
-        engine_specific = json.dumps(engine_specific)
+    logs = data_fetcher.get_workflow_logs(workflow)["logs"]
+    engine_specific = logs["engine_specific"]
+    # Engines such as Yadage return structured metadata instead of text.
+    engine_specific = (
+        json.dumps(engine_specific, ensure_ascii=False) if engine_specific else ""
+    )
     return content in (logs["workflow_logs"] or "") + engine_specific
 
 
@@ -462,7 +460,7 @@ def logs_step_contain(workflow, step_name, content, data_fetcher):
     """
     step_name = _strip_quotes(step_name)
     job = _get_step_job(workflow, step_name, data_fetcher)
-    if content not in job["logs"]:
+    if content not in (job["logs"] or ""):
         _fail(f'The job logs for the step "{step_name}" do not contain "{content}".')
 
 
@@ -590,6 +588,8 @@ def duration_minimum_step(workflow, step_name, n_minutes, data_fetcher):
     n_minutes = _strip_quotes(n_minutes)
     limit = _minutes_limit(n_minutes)
     logs_for_step = _get_step_job(workflow, step_name, data_fetcher)
+    if not logs_for_step["started_at"] or not logs_for_step["finished_at"]:
+        _fail(f'The step "{step_name}" has not finished.')
     duration = (
         datetime.strptime(logs_for_step["finished_at"], DATETIME_FORMAT)
         - datetime.strptime(logs_for_step["started_at"], DATETIME_FORMAT)
