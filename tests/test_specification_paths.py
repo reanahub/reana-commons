@@ -421,7 +421,7 @@ def test_declared_directory_surfaces_walk_error(tmp_path, monkeypatch):
     original_scandir = os.scandir
 
     def _failing_scandir(path):
-        if os.fspath(path).endswith("rules"):
+        if path == str(tmp_path / "rules"):
             raise PermissionError("permission denied")
         return original_scandir(path)
 
