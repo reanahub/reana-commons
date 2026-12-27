@@ -171,7 +171,7 @@ def serial_load(
     :returns: A dictionary which represents the valid Serial workflow with all
         parameters expanded.
     """
-    if not specification and workflow_file:
+    if specification is None and workflow_file:
         with open(workflow_file) as f:
             specification = json.load(f)
 

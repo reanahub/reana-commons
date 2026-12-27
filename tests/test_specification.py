@@ -47,6 +47,26 @@ def test_serial_workflow_file(tmp_path):
     assert expanded["steps"][0]["commands"] == ["echo 2000"]
 
 
+@pytest.mark.parametrize("inline", [{}, [], False, 0, ""])
+def test_serial_invalid_inline_with_file(tmp_path, inline):
+    """Validate the supplied inline value even when the file contains valid steps."""
+    workflow_file = tmp_path / "steps.json"
+    workflow_file.write_text(json.dumps({"steps": [{"commands": ["ls"]}]}))
+    with pytest.raises(ValidationError):
+        load_workflow_spec("serial", str(workflow_file), specification=inline)
+
+
+@pytest.mark.parametrize("with_file", [False, True])
+def test_serial_null_inline(tmp_path, with_file):
+    """An explicit null in YAML is different from an omitted specification."""
+    workflow = {"type": "serial", "specification": None}
+    if with_file:
+        workflow["file"] = "steps.json"
+        (tmp_path / "steps.json").write_text('{"steps": [{"commands": ["ls"]}]}')
+    with pytest.raises(ValidationError, match="is not of type 'object'"):
+        load_workflow_spec_from_reana_yaml({"workflow": workflow}, str(tmp_path))
+
+
 def test_serial_workflow_file_missing_steps(tmp_path):
     """Report a schema error before accessing the missing steps."""
     workflow_file = tmp_path / "steps.json"
