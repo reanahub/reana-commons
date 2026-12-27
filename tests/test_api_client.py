@@ -344,6 +344,60 @@ def test_workflow_list_accepts_unknown_workspace_size(spec_file, size):
     assert result["items"][0]["size"] == size
 
 
+def _unmarshal_workflow_diff(spec_file, reply):
+    """Validate a workflow diff reply against a bundled specification."""
+    spec_resource = files("reana_commons") / "openapi_specifications" / spec_file
+    client = SwaggerClient.from_spec(
+        json.loads(spec_resource.read_text()),
+        config={"validate_responses": True},
+    )
+    response = IncomingResponseMock(
+        status_code=200,
+        headers={"content-type": "application/json"},
+        json=lambda: reply,
+    )
+    return unmarshal_response(response, client.api.get_workflow_diff.operation)
+
+
+@pytest.mark.parametrize(
+    "spec_file", ["reana_server.json", "reana_workflow_controller.json"]
+)
+@pytest.mark.parametrize(
+    "workspace_listing, workspace_warnings",
+    [
+        ("", []),
+        ("Only in myanalysis.1: code\n", []),
+        ("", ["Cannot compare myanalysis.1/a and myanalysis.2/a: I/O error."]),
+        ("Only in myanalysis.1: code\n", ["A further 2 warnings were omitted."]),
+        (None, ["Workspace of myanalysis.2 does not exist."]),
+    ],
+)
+def test_workflow_diff_accepts_incomplete_workspace_comparisons(
+    spec_file, workspace_listing, workspace_warnings
+):
+    """Bravado accepts workspace warnings and workspaces not compared."""
+    reply = {
+        "reana_specification": {"inputs": []},
+        "workspace_listing": workspace_listing,
+        "workspace_warnings": workspace_warnings,
+    }
+
+    assert _unmarshal_workflow_diff(spec_file, reply) == reply
+
+
+@pytest.mark.parametrize(
+    "spec_file", ["reana_server.json", "reana_workflow_controller.json"]
+)
+def test_workflow_diff_requires_workspace_warnings(spec_file):
+    """Bravado refuses a workflow diff reply without workspace warnings."""
+    from jsonschema.exceptions import ValidationError
+
+    reply = {"reana_specification": {"inputs": []}, "workspace_listing": ""}
+
+    with pytest.raises(ValidationError, match="workspace_warnings"):
+        _unmarshal_workflow_diff(spec_file, reply)
+
+
 def test_reana_server_openapi_spec_does_not_declare_query_access_tokens():
     """REANA Server OpenAPI spec must not require token query parameters."""
     spec_path = files("reana_commons") / "openapi_specifications" / "reana_server.json"
