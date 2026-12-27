@@ -270,3 +270,26 @@ def test_checksum_in_upper_case(mock_data_fetcher):
     functions.file_checksum(
         "test-workflow", "sha256", "data.txt", SHA256_HELLO.upper(), mock_data_fetcher
     )
+
+
+@pytest.mark.parametrize(
+    "checksum", ["062c0215", "62c0215", "0x062c0215", "0x62c0215", "062C0215"]
+)
+def test_adler32_checksum_with_leading_zero(checksum, mock_data_fetcher):
+    """Accept an Adler-32 checksum written with or without its leading zeros."""
+    mock_data_fetcher.download_file.return_value = (b"hello", "data.txt", False)
+    functions.file_checksum(
+        "test-workflow", "adler32", "data.txt", checksum, mock_data_fetcher
+    )
+
+
+def test_reason_adler32_checksum(mock_data_fetcher):
+    """Show all eight digits of the actual Adler-32 checksum."""
+    mock_data_fetcher.download_file.return_value = (b"hello", "data.txt", False)
+    assert (
+        _reason(
+            functions.file_checksum, "adler32", "data.txt", "0000", mock_data_fetcher
+        )
+        == 'The adler32 checksum of the file "data.txt" is "062c0215"; '
+        'expected "0000".'
+    )

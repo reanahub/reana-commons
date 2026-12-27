@@ -526,9 +526,9 @@ def file_checksum(workflow, algorithm, filename, checksum, data_fetcher):
     file_content, file_name, is_archive = data_fetcher.download_file(workflow, filename)
     # Checksum the file content
     if algorithm.lower() == "adler32":
-        h = zlib.adler32(file_content)
-        computed_hash = hex(h)[2:]
-        checksum = _remove_prefix(checksum.lower(), "0x")
+        computed_hash = f"{zlib.adler32(file_content):08x}"
+        # Accept checksums written without leading zeros as well.
+        checksum = _remove_prefix(checksum.lower(), "0x").zfill(8)
     else:
         h = hashlib.new(algorithm.upper())
         h.update(file_content)
