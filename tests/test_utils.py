@@ -29,6 +29,7 @@ from reana_commons.utils import (
     copy_openapi_specs,
     format_cmd,
     get_workflow_status_change_verb,
+    get_dask_component_name,
     get_trimmed_workflow_id,
 )
 
@@ -176,6 +177,40 @@ def test_get_workflow_status_change_verb_invalid():
 def test_get_trimmed_workflow_id(workflow_id, trim_level, expected):
     """Test get_trimmed_workflow_id function with several different inputs."""
     assert get_trimmed_workflow_id(workflow_id, trim_level) == expected
+
+
+@pytest.mark.parametrize(
+    "name_type, expected",
+    [
+        ("cluster", "{prefix}-run-dask-9eef9a08"),
+        ("autoscaler", "{prefix}-run-dask-9eef9a08-autoscaler"),
+        ("dashboard_ingress", "{prefix}-run-dask-9eef9a08-dashboard"),
+        (
+            "dashboard_ingress_middleware",
+            "{prefix}-run-dask-9eef9a08-dashboard-replacepath",
+        ),
+        ("dashboard_service", "{prefix}-run-dask-9eef9a08-scheduler"),
+        (
+            "dashboard_service_uri",
+            "{prefix}-run-dask-9eef9a08-scheduler.runtime.svc.cluster.local:8786",
+        ),
+        ("database_model_service", "dask-service-9eef9a08"),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["reana", "worker-lab"])
+def test_get_dask_component_name(monkeypatch, prefix, name_type, expected):
+    """Test that Dask objects are named after the cluster and the prefix."""
+    monkeypatch.setattr("reana_commons.utils.REANA_COMPONENT_PREFIX", prefix)
+    name = get_dask_component_name(
+        "9eef9a08-5629-420d-8e97-29d498d88e20", name_type, "runtime"
+    )
+    assert name == expected.format(prefix=prefix)
+
+
+def test_get_dask_component_name_rejects_unknown_type():
+    """Test that an unknown Dask name type is refused."""
+    with pytest.raises(ValueError):
+        get_dask_component_name("9eef9a08-5629-420d-8e97-29d498d88e20", "pod")
 
 
 def test_copy_openapi_specs_warns_loudly_when_no_sibling_checkout(

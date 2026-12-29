@@ -636,15 +636,23 @@ def get_trimmed_workflow_id(workflow_id: str, trim_level: int) -> str:
 def get_dask_component_name(
     workflow_id: str, name_type: str, dashboard_service_namespace: str = "default"
 ) -> str:
-    """Generate the name of a Dask-related component based on the workflow ID and name type. Note that we trim the end of the uuid so uniqueness is not 100% guaranteed."""
+    """Generate the name of a Dask-related component of a workflow.
+
+    The Kubernetes objects are named after the Dask cluster,
+    ``<prefix>-run-dask-<id>``, like the other runtime objects of the
+    workflow. ``<id>`` is the beginning of the workflow UUID, so the names
+    are not guaranteed to be unique; the database service name is not a
+    Kubernetes object.
+    """
     trimmed_workflow_id = get_trimmed_workflow_id(str(workflow_id), 4)
+    cluster = f"{REANA_COMPONENT_PREFIX}-run-dask-{trimmed_workflow_id}"
     name_map = {
-        "cluster": f"reana-run-dask-{trimmed_workflow_id}",
-        "autoscaler": f"dask-autoscaler-{trimmed_workflow_id}",
-        "dashboard_ingress": f"dask-dashboard-ingress-{trimmed_workflow_id}",
-        "dashboard_service": f"reana-run-dask-{trimmed_workflow_id}-scheduler",
-        "dashboard_service_uri": f"reana-run-dask-{trimmed_workflow_id}-scheduler.{dashboard_service_namespace}.svc.cluster.local:8786",
-        "dashboard_ingress_middleware": f"dask-dashboard-ingress-{trimmed_workflow_id}-replacepath",
+        "cluster": cluster,
+        "autoscaler": f"{cluster}-autoscaler",
+        "dashboard_ingress": f"{cluster}-dashboard",
+        "dashboard_service": f"{cluster}-scheduler",
+        "dashboard_service_uri": f"{cluster}-scheduler.{dashboard_service_namespace}.svc.cluster.local:8786",
+        "dashboard_ingress_middleware": f"{cluster}-dashboard-replacepath",
         "database_model_service": f"dask-service-{trimmed_workflow_id}",
     }
     if name_type not in name_map:
