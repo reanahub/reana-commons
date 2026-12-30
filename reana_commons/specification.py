@@ -98,8 +98,15 @@ def load_workflow_spec_from_reana_yaml(
             kwargs["toplevel"] = workspace_path or "."
         return kwargs
 
-    workflow_type = reana_yaml["workflow"]["type"]
-    workflow_file = reana_yaml["workflow"].get("file")
+    workflow = reana_yaml["workflow"]
+    workflow_type = workflow["type"]
+    workflow_file = workflow.get("file")
+    if workflow_type == "serial":
+        if "specification" in workflow:
+            # An explicit YAML null must be validated like any other inline value.
+            workflow_file = None
+        elif workspace_path and workflow_file:
+            workflow_file = os.path.join(workspace_path, workflow_file)
     return load_workflow_spec(
         workflow_type, workflow_file, **_prepare_kwargs(reana_yaml)
     )
